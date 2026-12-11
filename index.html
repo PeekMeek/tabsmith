@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TabSmith — Music to Guitar Tab</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#12100e">
+<style>
+  :root { --bg:#12100e; --panel:#1e1b18; --accent:#e8a33d; --text:#ece6dd; --dim:#8f867a; --line:#2c2823; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:ui-monospace,"Cascadia Mono",Menlo,Consolas,monospace;
+         background:var(--bg); color:var(--text); min-height:100vh; display:flex; flex-direction:column; align-items:center; }
+  main { width:min(920px,94vw); padding:24px 0 64px; }
+  h1 { font-size:1.5rem; letter-spacing:.06em; } h1 span { color:var(--accent); }
+  p.sub { color:var(--dim); margin-top:-8px; font-size:.85rem; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:18px; margin:14px 0; }
+  .row { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin:6px 0; }
+  button, select, input[type=number], input[type=text] { font:inherit; background:#2a2620; color:var(--text);
+        border:1px solid #3a352d; border-radius:8px; padding:10px 14px; }
+  button { cursor:pointer; }
+  button.primary { background:var(--accent); color:#1a130a; border-color:var(--accent); font-weight:700; }
+  button.danger { color:#e07a6a; }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  button.rec { background:#b3402f; color:#fff; border-color:#b3402f; }
+  label { color:var(--dim); font-size:.85rem; }
+  #drop { border:2px dashed #3a352d; border-radius:12px; padding:28px; text-align:center; color:var(--dim); cursor:pointer; }
+  #drop.drag { border-color:var(--accent); color:var(--accent); }
+  progress { width:100%; height:8px; accent-color:var(--accent); }
+  nav { display:flex; gap:8px; margin:18px 0 0; }
+  nav button { border-radius:8px 8px 0 0; border-bottom:none; background:#221e1a; color:var(--dim); }
+  nav button.on { background:var(--panel); color:var(--accent); font-weight:700; }
+  section.view { display:none; } section.view.on { display:block; }
+  pre.tab { background:#0b0a09; border:1px solid var(--line); border-radius:12px; padding:18px;
+            overflow-x:auto; font-size:.95rem; line-height:1.35; white-space:pre; }
+  #stats, .dim { color:var(--dim); font-size:.8rem; }
+  .lib-item { display:flex; justify-content:space-between; align-items:center; gap:10px;
+              border:1px solid var(--line); border-radius:8px; padding:10px 14px; margin:8px 0; }
+  .lib-item .meta { color:var(--dim); font-size:.75rem; }
+  #liblist { max-height:50vh; overflow-y:auto; }
+  /* ---- print sheet (A4, matches your reference PDF's layout) ---- */
+  #sheet { display:none; }
+  @media print {
+    body > * { display:none !important; }
+    #sheet { display:block !important; position:static; }
+    @page { size:A4 portrait; margin:15mm; }
+    #sheet { background:#fff; color:#000; font-family:"Courier New",monospace; }
+    #sheet .hdr { text-align:center; margin-bottom:18px; }
+    #sheet .hdr h2 { margin:0 0 4px; font-size:20pt; font-family:Georgia,serif; }
+    #sheet .hdr .l { font-size:10pt; }
+    #sheet pre { font-size:8.5pt; line-height:1.3; white-space:pre; overflow:visible;
+                  font-family:"Courier New",monospace; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>🎸 Tab<span>Smith</span></h1>
+  <p class="sub">Convert music to guitar tab — monophonic detection built in, polyphonic via Basic Pitch. All local, works offline.</p>
+
+  <nav>
+    <button id="nav-studio" class="on">Studio</button>
+    <button id="nav-lib">My Tabs (<span id="libcount">0</span>)</button>
+  </nav>
+
+  <!-- ================= STUDIO ================= -->
+  <section class="view on" id="view-studio">
+    <div class="panel">
+      <div id="drop">Drop an audio file here, or click to browse (mp3 / wav / ogg / m4a)</div>
+      <input type="file" id="file" accept="audio/*" hidden>
+      <div class="row" style="margin-top:14px">
+        <button id="record" class="rec">● Record from mic</button>
+      </div>
+      <div class="row">
+        <label>Analyse as
+          <select id="engine">
+            <option value="mono">Melodic (mono, built-in)</option>
+            <option value="poly">Polyphonic chords (Basic Pitch, needs internet first time)</option>
+          </select>
+        </label>
+        <label>Tuning
+          <select id="tuning"></select>
+        </label>
+        <label>Complexity
+          <select id="complexity">
+            <option value="low">Low</option>
+            <option value="medium" selected>Medium</option>
+            <option value="high">High</option>
+          </select>
+        </label>
+        <label>Transpose (st)
+          <input type="number" id="transpose" value="0" min="-12" max="12" style="width:70px">
+        </label>
+        <label>BPM (0 = auto)
+          <input type="number" id="bpm" value="0" min="0" style="width:80px">
+        </label>
+        <button id="go" class="primary" disabled>Generate Tab</button>
+      </div>
+      <progress id="prog" value="0" max="100" hidden></progress>
+      <div id="stats" style="margin-top:8px"></div>
+    </div>
+
+    <pre class="tab" id="tab">No audio loaded yet.</pre>
+    <div class="row">
+      <button id="copy" disabled>Copy tab</button>
+      <button id="download-midi" disabled>Download MIDI</button>
+      <button id="download-txt" disabled>Download .txt</button>
+      <button id="save-lib" class="primary" disabled>💾 Save to My Tabs</button>
+      <button id="print" disabled>🖨 Print (A4)</button>
+    </div>
+  </section>
+
+  <!-- ================= LIBRARY ================= -->
+  <section class="view" id="view-lib">
+    <div class="panel">
+      <div id="liblist"></div>
+      <p class="dim" id="libempty">Nothing saved yet — generate a tab and hit “Save to My Tabs”.</p>
+    </div>
+    <div class="row">
+      <button id="lib-print">🖨 Print open tab</button>
+      <button id="lib-close">Close</button>
+    </div>
+    <pre class="tab" id="libview" style="display:none"></pre>
+  </section>
+</main>
+
+<!-- Hidden print-only sheet -->
+<div id="sheet">
+  <div class="hdr">
+    <h2 id="p-title">Untitled</h2>
+    <div class="l" id="p-arr">Arr. TabSmith</div>
+    <div class="l" id="p-tune">Standard tuning</div>
+    <div class="l" id="p-tempo">♩ = 120</div>
+  </div>
+  <pre id="p-tab"></pre>
+</div>
+
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const SR = 11025;
+
+/* ================= tunings (low → high, MIDI) ================= */
+const TUNINGS = {
+  "Standard (EADGBE)": [40,45,50,55,59,64],
+  "Drop D":            [38,45,50,55,59,64],
+  "Drop C":            [36,41,46,51,55,60],
+  "DADGAD":            [38,45,50,55,57,62],
+  "Open G":            [38,43,50,55,59,62],
+  "Open D":            [38,45,50,54,57,62],
+  "Open E":            [40,45,50,55,59,64],
+  "Half-step down (E♭)": [39,44,49,54,58,63],
+  "Half-step up (F)":  [41,46,51,56,60,65],
+};
+for (const t in TUNINGS) { const o = document.createElement("option"); o.textContent = t; $("#tuning").appendChild(o); }
+
+let samples = null, sr = SR, audioCtx = null, bpInstance = null;
+let current = null;
+
+/* ================= input ================= */
+$("#drop").onclick = () => $("#file").click();
+$("#drop").ondragover = e => { e.preventDefault(); $("#drop").classList.add("drag"); };
+$("#drop").ondragleave = () => $("#drop").classList.remove("drag");
+$("#drop").ondrop = e => { e.preventDefault(); $("#drop").classList.remove("drag");
+  if (e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]); };
+$("#file").onchange = e => e.target.files[0] && loadFile(e.target.files[0]);
+
+async function loadFile(file) {
+  $("#stats").textContent = "Decoding " + file.name + "…";
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const buf = await audioCtx.decodeAudioData(await file.arrayBuffer());
+    samples = await toMonoDownsample(buf);
+    $("#stats").textContent = `Loaded: ${file.name} — ${buf.duration.toFixed(1)}s. Ready.`;
+    $("#go").disabled = false;
+  } catch (err) { $("#stats").textContent = "Could not decode that file: " + err.message; }
+}
+
+async function toMonoDownsample(buf) {
+  const mono = new Float32Array(buf.length);
+  for (let c = 0; c < buf.numberOfChannels; c++) { const d = buf.getChannelData(c);
+    for (let i = 0; i < buf.length; i++) mono[i] += d[i] / buf.numberOfChannels; }
+  const off = new OfflineAudioContext(1, Math.ceil(buf.duration * SR), SR);
+  const b = off.createBuffer(1, buf.length, buf.sampleRate);
+  b.getChannelData(0).set(mono);
+  const src = off.createBufferSource(); src.buffer = b; src.connect(off.destination); src.start();
+  return (await off.startRendering()).getChannelData(0);
+}
+
+let recorder = null, recChunks = [];
+$("#record").onclick = async () => {
+  if (recorder && recorder.state === "recording") { recorder.stop(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    recChunks = [];
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = e => recChunks.push(e.data);
+    recorder.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      $("#record").textContent = "● Record from mic";
+      const blob = new Blob(recChunks, { type: recorder.mimeType });
+      audioCtx = audioCtx || new AudioContext();
+      try {
+        const buf = await audioCtx.decodeAudioData(await blob.arrayBuffer());
+        samples = await toMonoDownsample(buf);
+        $("#stats").textContent = `Recorded ${buf.duration.toFixed(1)}s. Ready.`;
+        $("#go").disabled = false;
+      } catch (err) { $("#stats").textContent = "Could not decode recording: " + err.message; }
+    };
+    recorder.start();
+    $("#record").textContent = "■ Stop recording";
+    $("#stats").textContent = "Recording… tap stop when done.";
+  } catch (err) { $("#stats").textContent = "Mic unavailable: " + err.message; }
+};
+
+/* ================= monophonic pitch detection (NSDF) ================= */
+function pitchFrame(x, off, N) {
+  let energy = 0;
+  for (let i = off; i < off + N; i++) energy += x[i] * x[i];
+  if (Math.sqrt(energy / N) < 0.006) return 0;
+  const lagMin = Math.max(2, Math.floor(sr / 1000));
+  const lagMax = Math.min(N - 1, Math.ceil(sr / 70));
+  const nsdf = new Float32Array(lagMax + 2);
+  let bestLag = -1, bestVal = 0;
+  for (let t = lagMin; t <= lagMax; t++) {
+    let ac = 0;
+    for (let i = off; i < off + N - t; i++) ac += x[i] * x[i + t];
+    nsdf[t] = (ac * 2) / (2 * energy);
+    if (nsdf[t] > bestVal) { bestVal = nsdf[t]; bestLag = t; }
+  }
+  if (bestVal < 0.3) return 0;
+  let lag = -1;
+  for (let t = lagMin + 1; t < lagMax; t++)
+    if (nsdf[t] >= nsdf[t-1] && nsdf[t] > nsdf[t+1] && nsdf[t] > bestVal * 0.85) { lag = t; break; }
+  if (lag < 0) lag = bestLag;
+  const a = nsdf[lag-1], b = nsdf[lag], c = nsdf[lag+1];
+  const denom = a - 2*b + c;
+  const delta = denom !== 0 ? 0.5 * (a - c) / denom : 0;
+  const f = sr / (lag + delta);
+  if (f < 60 || f > 2000) return 0;
+  return 69 + 12 * Math.log2(f / 440);
+}
+
+async function analyzeMono(onProgress) {
+  const N = 1024, HOP = 512;
+  const total = Math.max(0, Math.floor((samples.length - N) / HOP));
+  const q = new Int16Array(total);
+  for (let fi = 0; fi < total; fi++) {
+    q[fi] = Math.round(pitchFrame(samples, fi * HOP, N));
+    if (fi % 400 === 399) { onProgress(fi / total); await new Promise(r => setTimeout(r)); }
+  }
+  onProgress(1);
+  for (let i = 2; i < total - 2; i++) {
+    const counts = {};
+    for (let k = i - 2; k <= i + 2; k++) if (q[k] > 0) counts[q[k]] = (counts[q[k]] || 0) + 1;
+    let best = 0, bestC = 0;
+    for (const m in counts) if (counts[m] > bestC) { bestC = counts[m]; best = +m; }
+    if (bestC >= 3) q[i] = best;
+  }
+  const frameSec = HOP / sr;
+  const out = [];
+  let cur = null;
+  for (let i = 0; i < total; i++) {
+    const m = q[i];
+    if (m !== cur?.p) {
+      if (cur && cur.dur >= 0.06) out.push(cur);
+      cur = m > 0 ? { p: m, start: i * frameSec, dur: frameSec } : null;
+    } else if (cur) cur.dur += frameSec;
+  }
+  if (cur && cur.dur >= 0.06) out.push(cur);
+  const merged = [];
+  for (const n of out) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.p === n.p && n.start - (prev.start + prev.dur) < 0.05) prev.dur = n.start + n.dur - prev.start;
+    else merged.push(n);
+  }
+  return merged;
+}
+
+/* ================= polyphonic detection (Basic Pitch) ================= */
+async function analyzePoly(onProgress) {
+  if (!bpInstance) {
+    $("#stats").textContent = "Downloading Basic Pitch model (first time only, then cached offline)…";
+    const mod = await import("https://esm.sh/@spotify/basic-pitch");
+    bpInstance = new mod.BasicPitch("https://unpkg.com/@spotify/basic-pitch/model/model.json");
+    await bpInstance.start();
+  }
+  onProgress(0.7);
+  const raw = bpInstance.computeAudioFloat32(samples, sr);
+  onProgress(1);
+  return raw.map(n => {
+    const p = n.startSemiticNote ?? n.pitch ?? n.midi;
+    const start = n.startSecondsUtc ?? n.startSeconds ?? 0;
+    const dur = n.durationSeconds ?? n.endSecondsUtc - start ?? 0.1;
+    return { p, start, dur: Math.max(dur, 0.06) };
+  }).filter(n => n.p >= 24 && n.p <= 96);
+}
+
+/* ================= complexity engine: quantize + voicing ================= */
+const NOTE_NAMES = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
+const midiName = m => NOTE_NAMES[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
+
+function estimateBpm(notes) {
+  const onsets = [...new Set(notes.map(n => Math.round(n.start * 20) / 20))].sort((a,b)=>a-b);
+  if (onsets.length < 4) return 120;
+  const gaps = [];
+  for (let i = 1; i < onsets.length; i++) gaps.push(onsets[i] - onsets[i-1]);
+  gaps.sort((a,b)=>a-b);
+  const med = gaps[Math.floor(gaps.length/2)];
+  if (med <= 0) return 120;
+  let bpm = Math.round(60 / med);
+  while (bpm < 50) bpm *= 2;
+  while (bpm > 208) bpm = Math.round(bpm / 2);
+  return bpm;
+}
+
+function buildTab(notes, tuningName, complexity, userBpm) {
+  const open = TUNINGS[tuningName];
+  const maxFret = complexity === "low" ? 5 : complexity === "medium" ? 12 : 17;
+  const bpm = userBpm > 0 ? userBpm : estimateBpm(notes);
+  if (!notes.length) return { bpm, text: "No notes detected — try a cleaner source, or switch engine/tuning.", events: [], notes: [] };
+
+  // Low complexity: thin out — drop the quietest voices when >4 sound at once
+  let ns = notes.slice();
+  if (complexity === "low") {
+    ns = ns.slice().sort((a,b)=>a.start-b.start);
+    const kept = [], active = [];
+    for (const n of ns) {
+      active.forEach((m,i) => { if (m.start + m.dur < n.start) active.splice(i,1); });
+      active.push(n);
+      if (active.length <= 3) kept.push(n);
+      else {
+        const quietest = active.reduce((a,b)=>a.dur<b.dur?a:b);
+        const idx = kept.indexOf(quietest);
+        if (idx >= 0 && n.dur > quietest.dur) { kept.splice(idx,1); kept.push(n); }
+      }
+    }
+    ns = kept;
+  }
+
+  // Quantize to a 16th-note grid
+  const sps = bpm / 60 * 4;                       // steps per second
+  const endT = Math.max(...ns.map(n => n.start + n.dur));
+  const totalSteps = Math.ceil(endT * sps) + 8;
+  const grid = Array.from({length: totalSteps}, () => []);
+  for (const n of ns) {
+    const step = Math.max(0, Math.round(n.start * sps));
+    const len = Math.max(1, Math.round(n.dur * sps));
+    grid[step].push({ p: n.p, len });
+  }
+
+  // Voicing: assign string+fret per simultaneous note
+  const events = [];   // {step, len, s, fret, midi}
+  for (let step = 0; step < totalSteps; step++) {
+    const active = grid[step];
+    if (!active.length) continue;
+    active.sort((a,b)=>a.p-b.p);
+    const usedString = new Set();
+    for (const n of active) {
+      let best = null, bestScore = Infinity;
+      for (const shift of (complexity === "low" ? [0,-12,12] : [0,-12])) {
+        for (let s = 0; s < 6; s++) {
+          const f = n.p + shift - open[s];
+          if (f < 0 || f > maxFret) continue;
+          let score = f * 0.6 + Math.abs(shift) * 4;
+          if (usedString.has(s)) score += 500;
+          if (score < bestScore) { bestScore = score; best = { s, fret: f, midi: open[s] + f }; }
+        }
+      }
+      if (best) { events.push({ step, len: n.len, ...best }); usedString.add(best.s); }
+    }
+  }
+
+  // Render ASCII tab, split into measures (4/4, 16 steps per measure)
+  const COLS_PER_MEASURE = 16;
+  const nMeasures = Math.ceil((Math.max(...events.map(e=>e.step+e.len), 0) + 1) / COLS_PER_MEASURE);
+  const width = nMeasures * COLS_PER_MEASURE;
+  const rows = Array.from({length:6}, () => new Array(width).fill(" "));
+  const lastFret = {};
+
+  // ornaments in high: consecutive same-string notes
+  const byString = {};
+  events.slice().sort((a,b)=>a.step-b.step).forEach(e => {
+    const k = e.s;
+    const prev = byString[k];
+    let label = String(e.fret);
+    if (complexity === "high" && prev && prev.step + prev.len <= e.step && e.step - (prev.step + prev.len) <= 2) {
+      if (e.fret > prev.fret) label = "h" + label;
+      else if (prev.fret - e.fret >= 3) label = "s" + label;
+    }
+    byString[k] = e;
+    const row = 5 - e.s;
+    for (let i = 0; i < label.length && e.step + i < width; i++)
+      rows[row][e.step + i] = label[i];
+  });
+  // fill empty cells with "-"
+  for (let r = 0; r < 6; r++)
+    for (let c = 0; c < width; c++)
+      if (rows[r][c] === " ") rows[r][c] = "-";
+  // barlines + measure numbers
+  const mrow = [];
+  for (let m = 0; m < nMeasures; m++) {
+    const num = String(m + 1);
+    let line = rows[0].slice(m*COLS_PER_MEASURE, (m+1)*COLS_PER_MEASURE).join("");
+    line = line.padStart(Math.max(num.length, 1));
+    line = num.padEnd(Math.min(num.length, COLS_PER_MEASURE)) + line.slice(num.length);
+    mrow.push(line);
+  }
+
+  const TUNE = ["e|","B|","G|","D|","A|","E|"];
+  let text = "";
+  for (let r = 0; r < 6; r++) {
+    const body = rows[r].map((c,i) =>
+      (i % COLS_PER_MEASURE === 0 && i > 0) ? "|" : c).join("");
+    text += TUNE[r] + " " + body + "\n";
+  }
+  text += "    " + Array.from({length:nMeasures}, (_,i)=>String(i+1)).map(s=>s.padEnd(COLS_PER_MEASURE)).join("|") + "|";
+  return { bpm, text, events, notes: ns };
+}
+
+/* ================= MIDI export (SMF type 0) ================= */
+function vlq(n) { const b = [n & 127]; n = Math.floor(n / 128); while (n > 0) { b.unshift((n & 127) | 128); n >>= 7; } return b; }
+function buildMidi(events, bpm) {
+  const PPQ = 480, ticksPerStep = PPQ / 4;
+  const evts = [];
+  for (const e of events) {
+    const on = Math.round(e.step * ticksPerStep);
+    const off = on + Math.max(ticksPerStep, Math.round(e.len * ticksPerStep));
+    evts.push([on, 0x90, e.midi, 0]);
+    evts.push([off, 0x80, e.midi, 0]);
+  }
+  evts.sort((a,b)=>a[0]-b[0] || a[1]-b[1]);
+  const track = [];
+  const tempo = Math.round(60000000 / bpm);
+  track.push(0, 0xFF, 0x51, 0x03, (tempo>>16)&255, (tempo>>8)&255, tempo&255);
+  track.push(0, 0xC0, 0x19);   // program 25 = electric guitar (clean)
+  let last = 0;
+  for (const [tick, status, note, vel] of evts) {
+    track.push(...vlq(tick - last), status, note, vel);
+    last = tick;
+  }
+  track.push(0, 0xFF, 0x2F, 0x00);
+  const header = [0x4D,0x54,0x68,0x64, 0,0,0,6, 0,0, 0,1, (PPQ>>8)&255, PPQ&255];
+  return new Blob([new Uint8Array([...header, 0x4D,0x54,0x72,0x6B,
+      ...vlq(track.length), ...track])], { type: "audio/midi" });
+}
+
+/* ================= library (localStorage) ================= */
+const LIB_KEY = "tabsmith.library.v1";
+const loadLib = () => { try { return JSON.parse(localStorage.getItem(LIB_KEY) || "[]"); } catch { return []; } };
+const saveLib = lib => localStorage.setItem(LIB_KEY, JSON.stringify(lib));
+function refreshLibCount() { $("#libcount").textContent = loadLib().length; }
+refreshLibCount();
+
+function renderLib() {
+  const lib = loadLib();
+  const el = $("#liblist");
+  el.innerHTML = "";
+  $("#libempty").style.display = lib.length ? "none" : "block";
+  lib.slice().sort((a,b)=>b.savedAt-a.savedAt).forEach(item => {
+    const div = document.createElement("div");
+    div.className = "lib-item";
+    div.innerHTML = `<div><b>${item.title}</b><div class="meta">${new Date(item.savedAt).toLocaleString()} · ${item.tuningName} · ${item.complexity} · ♩=${item.bpm}</div></div>`;
+    const btns = document.createElement("div");
+    btns.className = "row";
+    const open = document.createElement("button"); open.textContent = "Open";
+    open.onclick = () => openSaved(item);
+    const del = document.createElement("button"); del.textContent = "Delete"; del.className = "danger";
+    del.onclick = () => { saveLib(loadLib().filter(x => x.id !== item.id)); refreshLibCount(); renderLib(); };
+    btns.append(open, del);
+    div.appendChild(btns);
+    el.appendChild(div);
+  });
+  refreshLibCount();
+}
+
+let openItem = null;
+function openSaved(item) {
+  openItem = item;
+  const res = buildTab(item.notes, item.tuningName, item.complexity, item.bpm);
+  $("#libview").style.display = "block";
+  $("#libview").textContent = res.text;
+  setPrintSheet(item.title, item.tuningName, res.bpm, res.text);
+  switchView("lib");
+}
+
+function setPrintSheet(title, tuningName, bpm, tabText) {
+  $("#p-title").textContent = title;
+  $("#p-arr").textContent = "Arr. TabSmith";
+  $("#p-tune").textContent = tuningName;
+  $("#p-tempo").textContent = "♩ = " + bpm;
+  $("#p-tab").textContent = tabText;
+}
+
+/* ================= nav ================= */
+function switchView(v) {
+  $("#view-studio").classList.toggle("on", v === "studio");
+  $("#view-lib").classList.toggle("on", v === "lib");
+  $("#nav-studio").classList.toggle("on", v === "studio");
+  $("#nav-lib").classList.toggle("on", v === "lib");
+  if (v === "lib") renderLib();
+}
+$("#nav-studio").onclick = () => switchView("studio");
+$("#nav-lib").onclick = () => switchView("lib");
+$("#lib-close").onclick = () => { $("#libview").style.display = "none"; openItem = null; };
+$("#lib-print").onclick = () => { if (openItem) window.print(); };
+
+/* ================= generate ================= */
+let lastResult = null;
+$("#go").onclick = async () => {
+  if (!samples) return;
+  $("#go").disabled = true;
+  $("#prog").hidden = false; $("#prog").value = 0;
+  $("#stats").textContent = "Analysing…";
+  const engine = $("#engine").value;
+  let notes;
+  try {
+    notes = engine === "poly" ? await analyzePoly(p => $("#prog").value = p * 100)
+                              : await analyzeMono(p => $("#prog").value = p * 100);
+  } catch (err) {
+    $("#stats").textContent = "Polyphonic engine failed (" + err.message + ") — falling back to melodic detection.";
+    $("#engine").value = "mono";
+    notes = await analyzeMono(p => $("#prog").value = p * 100);
+  }
+  const shift = +$("#transpose").value || 0;
+  if (shift) notes = notes.map(n => ({ ...n, p: n.p + shift }));
+  lastResult = buildTab(notes, $("#tuning").value, $("#complexity").value, +$("#bpm").value || 0);
+  current = { title: "Untitled", ...lastResult };
+  $("#tab").textContent = lastResult.text;
+  $("#stats").textContent = `${lastResult.notes.length} notes · ♩=${lastResult.bpm} · tuning: ${$("#tuning").value} · complexity: ${$("#complexity").value}`;
+  ["#copy","#download-midi","#download-txt","#save-lib","#print"].forEach(s => $(s).disabled = false);
+  $("#prog").hidden = true;
+  $("#go").disabled = false;
+};
+
+$("#copy").onclick = () => navigator.clipboard.writeText($("#tab").textContent).then(() => $("#copy").textContent = "Copied!");
+$("#download-txt").onclick = () => dl(new Blob([$("#tab").textContent], { type:"text/plain" }), "tabsmith-tab.txt");
+$("#download-midi").onclick = () => dl(buildMidi(lastResult.events, lastResult.bpm), "tabsmith-tab.mid");
+$("#print").onclick = () => {
+  const title = prompt("Title for this tab (shown on the printed sheet):", "Untitled") || "Untitled";
+  current.title = title;
+  setPrintSheet(title, $("#tuning").value, lastResult.bpm, lastResult.text);
+  window.print();
+};
+$("#save-lib").onclick = () => {
+  const title = prompt("Name this tab:", "Untitled") || "Untitled";
+  const lib = loadLib();
+  lib.push({ id: Date.now() + "-" + Math.random().toString(36).slice(2,7), title,
+             tuningName: $("#tuning").value, complexity: $("#complexity").value,
+             bpm: lastResult.bpm, notes: lastResult.notes, savedAt: Date.now() });
+  saveLib(lib); refreshLibCount();
+  $("#save-lib").textContent = "✓ Saved"; setTimeout(() => $("#save-lib").textContent = "💾 Save to My Tabs", 1500);
+};
+function dl(blob, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); }
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+</script>
+</body>
+</html>
