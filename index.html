@@ -39,7 +39,7 @@
               border:1px solid var(--line); border-radius:8px; padding:10px 14px; margin:8px 0; }
   .lib-item .meta { color:var(--dim); font-size:.75rem; }
   #liblist { max-height:50vh; overflow-y:auto; }
-  /* ---- print sheet (A4, matches your reference PDF's layout) ---- */
+  /* ---- print sheet (A4) ---- */
   #sheet { display:none; }
   @media print {
     body > * { display:none !important; }
@@ -103,6 +103,7 @@
 
     <pre class="tab" id="tab">No audio loaded yet.</pre>
     <div class="row">
+      <button id="play" class="primary" disabled>▶ Play</button>
       <button id="copy" disabled>Copy tab</button>
       <button id="download-midi" disabled>Download MIDI</button>
       <button id="download-txt" disabled>Download .txt</button>
@@ -118,6 +119,7 @@
       <p class="dim" id="libempty">Nothing saved yet — generate a tab and hit “Save to My Tabs”.</p>
     </div>
     <div class="row">
+      <button id="lib-play" class="primary" disabled>▶ Play</button>
       <button id="lib-print">🖨 Print open tab</button>
       <button id="lib-close">Close</button>
     </div>
@@ -321,7 +323,7 @@ function buildTab(notes, tuningName, complexity, userBpm) {
   const bpm = userBpm > 0 ? userBpm : estimateBpm(notes);
   if (!notes.length) return { bpm, text: "No notes detected — try a cleaner source, or switch engine/tuning.", events: [], notes: [] };
 
-  // Low complexity: thin out — drop the quietest voices when >4 sound at once
+  // Low complexity: thin out — drop the quietest voices when >3 sound at once
   let ns = notes.slice();
   if (complexity === "low") {
     ns = ns.slice().sort((a,b)=>a.start-b.start);
@@ -340,7 +342,7 @@ function buildTab(notes, tuningName, complexity, userBpm) {
   }
 
   // Quantize to a 16th-note grid
-  const sps = bpm / 60 * 4;                       // steps per second
+  const sps = bpm / 60 * 4;
   const endT = Math.max(...ns.map(n => n.start + n.dur));
   const totalSteps = Math.ceil(endT * sps) + 8;
   const grid = Array.from({length: totalSteps}, () => []);
@@ -351,7 +353,7 @@ function buildTab(notes, tuningName, complexity, userBpm) {
   }
 
   // Voicing: assign string+fret per simultaneous note
-  const events = [];   // {step, len, s, fret, midi}
+  const events = [];
   for (let step = 0; step < totalSteps; step++) {
     const active = grid[step];
     if (!active.length) continue;
@@ -377,10 +379,9 @@ function buildTab(notes, tuningName, complexity, userBpm) {
   const nMeasures = Math.ceil((Math.max(...events.map(e=>e.step+e.len), 0) + 1) / COLS_PER_MEASURE);
   const width = nMeasures * COLS_PER_MEASURE;
   const rows = Array.from({length:6}, () => new Array(width).fill(" "));
-  const lastFret = {};
+  const byString = {};
 
   // ornaments in high: consecutive same-string notes
-  const byString = {};
   events.slice().sort((a,b)=>a.step-b.step).forEach(e => {
     const k = e.s;
     const prev = byString[k];
@@ -398,15 +399,6 @@ function buildTab(notes, tuningName, complexity, userBpm) {
   for (let r = 0; r < 6; r++)
     for (let c = 0; c < width; c++)
       if (rows[r][c] === " ") rows[r][c] = "-";
-  // barlines + measure numbers
-  const mrow = [];
-  for (let m = 0; m < nMeasures; m++) {
-    const num = String(m + 1);
-    let line = rows[0].slice(m*COLS_PER_MEASURE, (m+1)*COLS_PER_MEASURE).join("");
-    line = line.padStart(Math.max(num.length, 1));
-    line = num.padEnd(Math.min(num.length, COLS_PER_MEASURE)) + line.slice(num.length);
-    mrow.push(line);
-  }
 
   const TUNE = ["e|","B|","G|","D|","A|","E|"];
   let text = "";
@@ -418,6 +410,84 @@ function buildTab(notes, tuningName, complexity, userBpm) {
   text += "    " + Array.from({length:nMeasures}, (_,i)=>String(i+1)).map(s=>s.padEnd(COLS_PER_MEASURE)).join("|") + "|";
   return { bpm, text, events, notes: ns };
 }
+
+/* ================= guitar playback (Karplus-Strong plucked string) ================= */
+let playState = { timer: null, ctx: null };
+
+function makePluck(ctx, freq, when, dur) {
+  // Karplus-Strong: noise burst -> delay line with lowpass feedback = plucked string
+  const sr = ctx.sampleRate;
+  const N = Math.max(2, Math.round(sr / freq));
+  const burst = new Float32Array(N);
+  for (let i = 0; i < N; i++) burst[i] = Math.random() * 2 - 1;
+  const buf = ctx.createBuffer(1, Math.max(1, Math.round(dur * sr) + N), sr);
+  const out = buf.getChannelData(0);
+  const line = new Float32Array(N);
+  line.set(burst);
+  for (let i = 0; i < N; i++) line[i] = (burst[i] + burst[(i + 1) % N]) * 0.5;
+  let idx = 0;
+  const decay = 0.996 - Math.min(0.004, freq / 200000);
+  for (let i = 0; i < out.length; i++) {
+    const cur = line[idx];
+    const next = line[(idx + 1) % N];
+    line[idx] = decay * (cur * 0.5 + next * 0.5) * 0.999;
+    out[i] = cur;
+    idx = (idx + 1) % N;
+  }
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0, when);
+  gain.gain.linearRampToValueAtTime(1, when + 0.005);
+  src.connect(gain).connect(ctx.destination);
+  src.start(when);
+  return gain;
+}
+
+function midiToFreq(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+
+function stopPlayback() {
+  if (playState.timer) { clearTimeout(playState.timer); playState.timer = null; }
+  if (playState.ctx) { playState.ctx.close().catch(() => {}); playState.ctx = null; }
+  $("#play").textContent = "▶ Play";
+  $("#lib-play").textContent = "▶ Play";
+  $("#tab").style.outline = "";
+}
+
+function playTab() {
+  stopPlayback();
+  if (!lastResult || !lastResult.events || !lastResult.events.length) return;
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  playState.ctx = ctx;
+  const sps = lastResult.bpm / 60 * 4;          // 16th-note steps per second
+  const t0 = ctx.currentTime + 0.15;
+  const events = lastResult.events.slice().sort((a, b) => a.step - b.step);
+
+  // schedule all plucks up front (Web Audio is sample-accurate)
+  for (const e of events) {
+    const when = t0 + e.step / sps;
+    const dur = Math.max(0.25, e.len / sps + 0.4);
+    makePluck(ctx, midiToFreq(e.midi), when, dur);
+  }
+
+  $("#play").textContent = "■ Stop";
+  $("#lib-play").textContent = "■ Stop";
+  $("#tab").style.outline = "2px solid var(--accent)";
+
+  // stop when audio finishes
+  const endStep = Math.max(...events.map(e => e.step + e.len));
+  const totalMs = (endStep / sps) * 1000 + 600;
+  playState.timer = setTimeout(stopPlayback, totalMs + 200);
+}
+
+$("#play").onclick = () => {
+  if ($("#play").textContent.startsWith("■")) stopPlayback();
+  else playTab();
+};
+$("#lib-play").onclick = () => {
+  if ($("#lib-play").textContent.startsWith("■")) stopPlayback();
+  else playTab();
+};
 
 /* ================= MIDI export (SMF type 0) ================= */
 function vlq(n) { const b = [n & 127]; n = Math.floor(n / 128); while (n > 0) { b.unshift((n & 127) | 128); n >>= 7; } return b; }
@@ -479,8 +549,10 @@ let openItem = null;
 function openSaved(item) {
   openItem = item;
   const res = buildTab(item.notes, item.tuningName, item.complexity, item.bpm);
+  lastResult = res;   // enable playback for saved tabs
   $("#libview").style.display = "block";
   $("#libview").textContent = res.text;
+  $("#lib-play").disabled = !res.events.length;
   setPrintSheet(item.title, item.tuningName, res.bpm, res.text);
   switchView("lib");
 }
@@ -503,13 +575,19 @@ function switchView(v) {
 }
 $("#nav-studio").onclick = () => switchView("studio");
 $("#nav-lib").onclick = () => switchView("lib");
-$("#lib-close").onclick = () => { $("#libview").style.display = "none"; openItem = null; };
+$("#lib-close").onclick = () => {
+  stopPlayback();
+  $("#libview").style.display = "none";
+  $("#lib-play").disabled = true;
+  openItem = null;
+};
 $("#lib-print").onclick = () => { if (openItem) window.print(); };
 
 /* ================= generate ================= */
 let lastResult = null;
 $("#go").onclick = async () => {
   if (!samples) return;
+  stopPlayback();
   $("#go").disabled = true;
   $("#prog").hidden = false; $("#prog").value = 0;
   $("#stats").textContent = "Analysing…";
@@ -529,7 +607,7 @@ $("#go").onclick = async () => {
   current = { title: "Untitled", ...lastResult };
   $("#tab").textContent = lastResult.text;
   $("#stats").textContent = `${lastResult.notes.length} notes · ♩=${lastResult.bpm} · tuning: ${$("#tuning").value} · complexity: ${$("#complexity").value}`;
-  ["#copy","#download-midi","#download-txt","#save-lib","#print"].forEach(s => $(s).disabled = false);
+  ["#copy","#play","#download-midi","#download-txt","#save-lib","#print"].forEach(s => $(s).disabled = false);
   $("#prog").hidden = true;
   $("#go").disabled = false;
 };
